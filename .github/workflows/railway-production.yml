@@ -1,0 +1,123 @@
+name: Railway Website Production
+
+# Builds, tests and deploys the indexable production release of WLANQR to
+# the static Railway Website service. It never touches the legacy Docker/Caddy
+# service: the target service ID is fixed below and a guard step refuses the
+# legacy ID. Every deploy needs an approval in the GitHub environment
+# "railway-production", which also holds the production-scoped Railway token.
+#
+# Before the domain cutover the pull_request trigger is removed, so that only
+# main can deploy.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wlanqr-railway-production
+  cancel-in-progress: false
+
+env:
+  RAILWAY_PROJECT: 962b9dd8-267b-420f-934c-81c13002141c
+  RAILWAY_ENVIRONMENT: 6fb7240b-3168-424a-a6d4-f0f1afdce2cd # production
+  RAILWAY_SERVICE: wlanqr-website
+  LEGACY_SERVICE: f3acc545-f5a1-4e3e-89ed-120d8cb70886 # Docker/Caddy, must never be a target
+  PRODUCTION_CHECK_URL: ''
+
+jobs:
+  verify:
+    name: Test, typecheck, lint, build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build:railway:production
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wlanqr-production-dist
+          path: dist/
+          retention-days: 7
+
+  deploy-production:
+    name: Deploy to Railway production Website
+    # The test gate: this job only runs when every check above passed.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: railway-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wlanqr-production-dist
+          path: dist/
+      - name: Refuse the legacy service and any non-production release
+        run: |
+          test "$RAILWAY_SERVICE" != "$LEGACY_SERVICE"
+          test "$RAILWAY_SERVICE" != "wlanqr"
+          ! grep -qi 'x-robots-tag' dist/_headers
+          ! grep -qi 'no-store' dist/_headers
+          test ! -e dist/robots.txt
+          cmp dist/_headers deploy/railway/_headers
+      - name: Install Railway CLI
+        run: npm install --global @railway/cli@5.81.1 --no-audit --no-fund
+      - name: Deploy and wait for the static release
+        id: deploy
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_PRODUCTION_TOKEN }}
+        shell: bash
+        run: |
+          : "${RAILWAY_TOKEN:?Set RAILWAY_PRODUCTION_TOKEN in the railway-production environment}"
+          target=(--project "$RAILWAY_PROJECT" --environment "$RAILWAY_ENVIRONMENT" --service "$RAILWAY_SERVICE")
+          queued=$(railway up ./dist --path-as-root --no-gitignore --website "${target[@]}" \
+            --detach --json --message "GitHub ${GITHUB_SHA}")
+          id=$(jq -er '.deploymentId' <<<"$queued")
+          echo "Railway production Website deployment: $id"
+          for attempt in {1..48}; do
+            latest=$(railway deployment list "${target[@]}" --json --limit 5)
+            release=$(jq -c --arg id "$id" '.[] | select(.id == $id)' <<<"$latest")
+            status=$(jq -r '.status' <<<"$release")
+            case "$status" in
+              SUCCESS)
+                jq -e '.meta.website.runtime == "static"' <<<"$release" >/dev/null
+                echo "verified=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              FAILED|CRASHED|CANCELED|CANCELLED|REMOVED|SKIPPED)
+                echo "Deployment $id ended with $status."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for $id."
+          exit 1
+      - name: Verify the served production release
+        if: steps.deploy.outputs.verified == 'true' && env.PRODUCTION_CHECK_URL != ''
+        shell: bash
+        run: |
+          for attempt in {1..5}; do
+            if node scripts/check-railway.mjs "$PRODUCTION_CHECK_URL" --production; then
+              exit 0
+            fi
+            sleep 6
+          done
+          exit 1

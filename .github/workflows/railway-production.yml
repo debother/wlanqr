@@ -25,9 +25,9 @@ concurrency:
 env:
   RAILWAY_PROJECT: 962b9dd8-267b-420f-934c-81c13002141c
   RAILWAY_ENVIRONMENT: 6fb7240b-3168-424a-a6d4-f0f1afdce2cd # production
-  RAILWAY_SERVICE: wlanqr-website
+  RAILWAY_SERVICE: 571a7aec-2d65-49b5-964c-9e511e4bcfb5 # wlanqr-website (static Website)
   LEGACY_SERVICE: f3acc545-f5a1-4e3e-89ed-120d8cb70886 # Docker/Caddy, must never be a target
-  PRODUCTION_CHECK_URL: ''
+  PRODUCTION_CHECK_URL: https://wlanqr-website-production.up.railway.app
 
 jobs:
   verify:

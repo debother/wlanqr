@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:railway:preview": "npm run build && node scripts/build-railway.mjs",
+    "build:railway:production": "npm run build && node scripts/build-railway.mjs --production",
+    "check:railway": "node scripts/check-railway.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint ."

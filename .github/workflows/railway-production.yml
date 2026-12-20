@@ -6,13 +6,12 @@ name: Railway Website Production
 # legacy ID. Every deploy needs an approval in the GitHub environment
 # "railway-production", which also holds the production-scoped Railway token.
 #
-# The preparation branch is a temporary trigger for testing on the Railway
-# domain. It is removed (here and in the environment's branch rules) before
-# the domain cutover, so that only main can deploy.
+# Only main deploys. The railway-production environment enforces the same
+# branch rule and requires an approval for every deploy.
 
 on:
   push:
-    branches: [main, chore/railway-website-preview]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

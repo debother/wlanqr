@@ -20,8 +20,8 @@ concurrency:
 env:
   RAILWAY_PROJECT: 962b9dd8-267b-420f-934c-81c13002141c
   RAILWAY_ENVIRONMENT: 08e5c46d-d62b-4a7f-9333-086aee214a49 # preview
-  RAILWAY_SERVICE: wlanqr-preview
-  PREVIEW_URL: ''
+  RAILWAY_SERVICE: 9564b796-cd65-41fd-87ab-76ebbd209a30 # wlanqr-preview
+  PREVIEW_URL: https://wlanqr-preview-preview.up.railway.app
 
 jobs:
   verify:

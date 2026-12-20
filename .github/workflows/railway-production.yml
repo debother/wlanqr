@@ -6,14 +6,13 @@ name: Railway Website Production
 # legacy ID. Every deploy needs an approval in the GitHub environment
 # "railway-production", which also holds the production-scoped Railway token.
 #
-# Before the domain cutover the pull_request trigger is removed, so that only
-# main can deploy.
+# The preparation branch is a temporary trigger for testing on the Railway
+# domain. It is removed (here and in the environment's branch rules) before
+# the domain cutover, so that only main can deploy.
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [main, chore/railway-website-preview]
   workflow_dispatch:
 
 permissions:
@@ -33,7 +32,6 @@ env:
 jobs:
   verify:
     name: Test, typecheck, lint, build
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

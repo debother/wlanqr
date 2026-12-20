@@ -1,0 +1,110 @@
+name: Railway Website Preview
+
+# Builds, tests and deploys WLANQR to the isolated Railway "preview"
+# environment. It never targets production: the token is a Railway project
+# token scoped to the preview environment only, and the target IDs below are
+# fixed to that environment.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wlanqr-railway-preview
+  cancel-in-progress: false
+
+env:
+  RAILWAY_PROJECT: 962b9dd8-267b-420f-934c-81c13002141c
+  RAILWAY_ENVIRONMENT: 08e5c46d-d62b-4a7f-9333-086aee214a49 # preview
+  RAILWAY_SERVICE: 9564b796-cd65-41fd-87ab-76ebbd209a30 # wlanqr-preview
+  PREVIEW_URL: https://wlanqr-preview-preview.up.railway.app
+
+jobs:
+  verify:
+    name: Test, typecheck, lint, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build:railway:preview
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wlanqr-preview-dist
+          path: dist/
+          retention-days: 7
+
+  deploy-preview:
+    name: Deploy to Railway preview
+    # The test gate: this job only runs when every check above passed.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wlanqr-preview-dist
+          path: dist/
+      - name: Refuse anything that is not a preview release
+        run: |
+          grep -q '^  X-Robots-Tag: noindex, nofollow$' dist/_headers
+          grep -q '^Disallow: /$' dist/robots.txt
+      - name: Install Railway CLI
+        run: npm install --global @railway/cli@5.81.1 --no-audit --no-fund
+      - name: Deploy and wait for the static release
+        id: deploy
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_PREVIEW_TOKEN }}
+        shell: bash
+        run: |
+          : "${RAILWAY_TOKEN:?Set RAILWAY_PREVIEW_TOKEN (Railway project token, preview environment only)}"
+          target=(--project "$RAILWAY_PROJECT" --environment "$RAILWAY_ENVIRONMENT" --service "$RAILWAY_SERVICE")
+          queued=$(railway up ./dist --path-as-root --no-gitignore --website "${target[@]}" \
+            --detach --json --message "GitHub ${GITHUB_SHA}")
+          id=$(jq -er '.deploymentId' <<<"$queued")
+          echo "Railway preview deployment: $id"
+          for attempt in {1..48}; do
+            latest=$(railway deployment list "${target[@]}" --json --limit 5)
+            release=$(jq -c --arg id "$id" '.[] | select(.id == $id)' <<<"$latest")
+            status=$(jq -r '.status' <<<"$release")
+            case "$status" in
+              SUCCESS)
+                jq -e '.meta.website.runtime == "static"' <<<"$release" >/dev/null
+                echo "verified=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              FAILED|CRASHED|CANCELED|CANCELLED|REMOVED|SKIPPED)
+                echo "Deployment $id ended with $status."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for $id."
+          exit 1
+      - name: Verify the served preview release
+        if: steps.deploy.outputs.verified == 'true' && env.PREVIEW_URL != ''
+        shell: bash
+        run: |
+          for attempt in {1..5}; do
+            if node scripts/check-railway.mjs "$PREVIEW_URL" --preview; then
+              exit 0
+            fi
+            sleep 6
+          done
+          exit 1
